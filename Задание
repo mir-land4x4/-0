@@ -1,0 +1,87 @@
+#include <Arduino_FreeRTOS.h>
+#include <queue.h>
+#include <Wire.h>
+#include <LiquidCrystal_I2C.h>
+
+LiquidCrystal_I2C lcd(0x27, 16, 2);
+
+QueueHandle_t xQueue;
+
+// калибровка
+struct Point {
+  int adc;
+  float lux;
+};
+
+Point table[] = {
+  {200,10}, {400,150}, {700,500}, {900,1500}, {1023,2500}
+};
+
+int sizeT = 5;
+
+// интерполяция
+float getLux(int D) {
+  if (D <= table[0].adc) return table[0].lux;
+  if (D >= table[sizeT-1].adc) return table[sizeT-1].lux;
+
+  for (int i=0;i<sizeT-1;i++) {
+    if (D >= table[i].adc && D <= table[i+1].adc) {
+      return table[i].lux + (table[i+1].lux - table[i].lux) *
+             (float)(D - table[i].adc) /
+             (table[i+1].adc - table[i].adc);
+    }
+  }
+  return 0;
+}
+
+// ЗАДАЧА 1 — измерение
+void TaskMeasure(void *pv) {
+  float lux;
+  for(;;) {
+    int adc = analogRead(A0);
+    lux = getLux(adc);
+    xQueueSend(xQueue, &lux, portMAX_DELAY);
+    vTaskDelay(200 / portTICK_PERIOD_MS);
+  }
+}
+
+// ЗАДАЧА 2 — дисплей
+void TaskDisplay(void *pv) {
+  float lux;
+  for(;;) {
+    if (xQueueReceive(xQueue, &lux, portMAX_DELAY)==pdPASS) {
+      lcd.clear();
+      lcd.setCursor(0,0);
+      lcd.print("Lux:");
+      lcd.print(lux);
+
+      lcd.setCursor(0,1);
+      lcd.print("ADC:");
+      lcd.print(analogRead(A0));
+    }
+  }
+}
+
+// ЗАДАЧА 3 — лог
+void TaskSerial(void *pv) {
+  for(;;) {
+    Serial.println("Working...");
+    vTaskDelay(1000 / portTICK_PERIOD_MS);
+  }
+}
+
+void setup() {
+  Serial.begin(9600);
+  lcd.init();
+  lcd.backlight();
+
+  xQueue = xQueueCreate(5, sizeof(float));
+
+  xTaskCreate(TaskMeasure, "M", 128, NULL, 3, NULL);
+  xTaskCreate(TaskDisplay, "D", 128, NULL, 2, NULL);
+  xTaskCreate(TaskSerial, "S", 128, NULL, 1, NULL);
+
+  vTaskStartScheduler();
+}
+
+void loop() {}
